@@ -66,16 +66,6 @@ float32_t stm32synth_fast_exp10f(float32_t _x)
 }
 
 /**
- * @brief Fast approximation of roundf
- * @param _x Value to round
- * @return Rounded value
- */
-float32_t stm32synth_fast_roundf(float32_t _x)
-{
-    return (_x >= 0.0f) ? stm32synth_fast_floorf(_x + 0.5f) : stm32synth_fast_floorf(_x - 0.5f);
-}
-
-/**
  * @brief Fast approximation of floorf for positive and negative values
  *
  * @param _x Value to floor

@@ -47,7 +47,6 @@ stm32synth_res_t stm32synth_component_updateDacbuff(stm32synth_config_t *_config
 	q15_t *p_out = (q15_t *)(&_config->buff.dac[out_counter]);
 	q15_t *p_inL = &(_config->buff.back[0][_start]);
 	q15_t *p_inR = &(_config->buff.back[1][_start]);
-
 #endif /* STM32SYNTH_I2S */
 
 	for (uint32_t t = 0; t < STM32SYNTH_HALF_NUM_SAMPLING_BY_4; t++)
@@ -114,7 +113,7 @@ stm32synth_res_t stm32synth_component_updateLPF(stm32synth_config_filter_t *_con
 {
 	stm32synth_res_t res = STM32SYNTH_RES_OK;
 
-	float32_t freq = STM32SYNTH_TUNING * stm32synth_fast_exp2f(((float32_t)((int32_t)_configFilter->para.cutoff_freq_nn.absolute + _wow_val) / 3072.0f) - 5.75f);
+	float32_t freq = STM32SYNTH_TUNING * stm32synth_fast_exp2f(((float32_t)((int32_t)_configFilter->para.cutoff_freq_nn.absolute + _wow_val) * (1.0f / 3072.0f)) - 5.75f);
 	if (freq > STM32SYNTH_MAX_FREQ)
 	{
 		freq = (float32_t)STM32SYNTH_MAX_FREQ;
@@ -124,14 +123,18 @@ stm32synth_res_t stm32synth_component_updateLPF(stm32synth_config_filter_t *_con
 	float32_t sin_omega_c, cos_omega_c;
 	arm_sin_cos_f32(omega_c, &sin_omega_c, &cos_omega_c);
 	float32_t alfa = sin_omega_c / (2.0f * _configFilter->para.q_factor);
-	float32_t a0 = 1.0f + alfa;
+	float32_t inv_a0 = 1.0f / (1.0f + alfa);
+	float32_t scale = inv_a0 * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT);
 
-	_configFilter->pCoeffs[2] = (int16_t)(((1.0f - cos_omega_c) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT));	 // b1
-	_configFilter->pCoeffs[1] = 0;																									 // 0
-	_configFilter->pCoeffs[0] = _configFilter->pCoeffs[2] >> 1;																		 // b0
-	_configFilter->pCoeffs[3] = _configFilter->pCoeffs[0];																			 // b2
-	_configFilter->pCoeffs[4] = -(int16_t)(((-2.0f * cos_omega_c) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT)); // a1
-	_configFilter->pCoeffs[5] = -(int16_t)(((1.0f - alfa) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT));		 // a2
+	int16_t b1 = (int16_t)((1.0f - cos_omega_c) * scale);
+	int16_t b0 = b1 >> 1;
+
+	_configFilter->pCoeffs[0] = b0;										 // b0
+	_configFilter->pCoeffs[1] = 0;										 // 0
+	_configFilter->pCoeffs[2] = b1;										 // b1
+	_configFilter->pCoeffs[3] = b0;										 // b2
+	_configFilter->pCoeffs[4] = (int16_t)((2.0f * cos_omega_c) * scale); // a1
+	_configFilter->pCoeffs[5] = (int16_t)(-(1.0f - alfa) * scale);		 // a2
 
 	_configFilter->state = STM32SYNTH_PARA_NOCHANGE;
 
@@ -158,7 +161,7 @@ stm32synth_res_t stm32synth_component_updateHPF(stm32synth_config_filter_t *_con
 {
 	stm32synth_res_t res = STM32SYNTH_RES_OK;
 
-	float32_t freq = STM32SYNTH_TUNING * stm32synth_fast_exp2f(((float32_t)((int32_t)_configFilter->para.cutoff_freq_nn.absolute + _wow_val) / 3072.0f) - 5.75f);
+	float32_t freq = STM32SYNTH_TUNING * stm32synth_fast_exp2f(((float32_t)((int32_t)_configFilter->para.cutoff_freq_nn.absolute + _wow_val) * (1.0f / 3072.0f)) - 5.75f);
 	if (freq > STM32SYNTH_MAX_FREQ)
 	{
 		freq = (float32_t)STM32SYNTH_MAX_FREQ;
@@ -168,14 +171,18 @@ stm32synth_res_t stm32synth_component_updateHPF(stm32synth_config_filter_t *_con
 	float32_t sin_omega_c, cos_omega_c;
 	arm_sin_cos_f32(omega_c, &sin_omega_c, &cos_omega_c);
 	float32_t alfa = sin_omega_c / (2.0f * _configFilter->para.q_factor);
-	float32_t a0 = 1.0f + alfa;
+	float32_t inv_a0 = 1.0f / (1.0f + alfa);
+	float32_t scale = inv_a0 * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT);
 
-	_configFilter->pCoeffs[2] = (int16_t)((-(1.0f + cos_omega_c) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT));	 // b1
-	_configFilter->pCoeffs[1] = 0;																									 // 0
-	_configFilter->pCoeffs[0] = -(_configFilter->pCoeffs[2] >> 1);																	 // b0
-	_configFilter->pCoeffs[3] = _configFilter->pCoeffs[0];																			 // b2
-	_configFilter->pCoeffs[4] = -(int16_t)(((-2.0f * cos_omega_c) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT)); // a1
-	_configFilter->pCoeffs[5] = -(int16_t)(((1.0f - alfa) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT));		 // a2
+	int16_t b1 = (int16_t)(-(1.0f + cos_omega_c) * scale);
+	int16_t b0 = -(b1 >> 1);
+
+	_configFilter->pCoeffs[0] = b0;										 // b0
+	_configFilter->pCoeffs[1] = 0;										 // 0
+	_configFilter->pCoeffs[2] = b1;										 // b1
+	_configFilter->pCoeffs[3] = b0;										 // b2
+	_configFilter->pCoeffs[4] = (int16_t)((2.0f * cos_omega_c) * scale); // a1
+	_configFilter->pCoeffs[5] = (int16_t)(-(1.0f - alfa) * scale);		 // a2
 
 	_configFilter->state = STM32SYNTH_PARA_NOCHANGE;
 
@@ -204,7 +211,7 @@ stm32synth_res_t stm32synth_component_updateLSF(stm32synth_config_filter_t *_con
 {
 	stm32synth_res_t res = STM32SYNTH_RES_OK;
 
-	float32_t freq = STM32SYNTH_TUNING * stm32synth_fast_exp2f(((float32_t)((int32_t)_configFilter->para.cutoff_freq_nn.absolute + _wow_val) / 3072.0f) - 5.75f);
+	float32_t freq = STM32SYNTH_TUNING * stm32synth_fast_exp2f(((float32_t)((int32_t)_configFilter->para.cutoff_freq_nn.absolute + _wow_val) * (1.0f / 3072.0f)) - 5.75f);
 	if (freq > STM32SYNTH_MAX_FREQ)
 	{
 		freq = (float32_t)STM32SYNTH_MAX_FREQ;
@@ -225,12 +232,15 @@ stm32synth_res_t stm32synth_component_updateLSF(stm32synth_config_filter_t *_con
 	float32_t shelfAm1Cos = shelfAm1 * cos_omega_c;
 	float32_t a0 = shelfAp1 + shelfAm1 * cos_omega_c + beta;
 
-	_configFilter->pCoeffs[0] = (int16_t)(((shelfA * (shelfAp1 - shelfAm1Cos + beta)) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT)); // b0
-	_configFilter->pCoeffs[1] = 0;																														 // 0
-	_configFilter->pCoeffs[2] = (int16_t)(((2.0f * shelfA * (shelfAm1 - shelfAp1Cos)) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT)); // b1
-	_configFilter->pCoeffs[3] = (int16_t)(((shelfA * (shelfAp1 - shelfAm1Cos - beta)) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT)); // b2
-	_configFilter->pCoeffs[4] = (int16_t)(((2.0f * (shelfAm1 + shelfAp1Cos)) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT));			 // a1
-	_configFilter->pCoeffs[5] = -(int16_t)(((shelfAp1 + shelfAm1Cos - beta) / a0) * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT));			 // a2
+	float32_t inv_a0 = 1.0f / a0;
+	float32_t scale = inv_a0 * (float32_t)(STM32SYNTH_Q15_MAX >> STM32SYNTH_FILT_SHIFT);
+
+	_configFilter->pCoeffs[0] = (int16_t)((shelfA * (shelfAp1 - shelfAm1Cos + beta)) * scale); // b0
+	_configFilter->pCoeffs[1] = 0;															   // 0
+	_configFilter->pCoeffs[2] = (int16_t)((2.0f * shelfA * (shelfAm1 - shelfAp1Cos)) * scale); // b1
+	_configFilter->pCoeffs[3] = (int16_t)((shelfA * (shelfAp1 - shelfAm1Cos - beta)) * scale); // b2
+	_configFilter->pCoeffs[4] = (int16_t)((2.0f * (shelfAm1 + shelfAp1Cos)) * scale);		   // a1
+	_configFilter->pCoeffs[5] = (int16_t)(-(shelfAp1 + shelfAm1Cos - beta) * scale);		   // a2
 
 	_configFilter->state = STM32SYNTH_PARA_NOCHANGE;
 
