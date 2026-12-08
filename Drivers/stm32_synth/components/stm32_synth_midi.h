@@ -332,6 +332,7 @@ typedef struct
 	float32_t hpfq;
 	float32_t wn_amp;
 	int16_t freqenv_diff;
+	float32_t output_gain;
 } stm32synth_config_drum_t;
 
 typedef struct
