@@ -22,6 +22,17 @@
 #endif
 #define STM32SYNTH_CHORD_BASE_AMP (STM32SYNTH_GND_LEVEL >> STM32SYNTH_CHORD_BASE_AMP_SHIFT)              //!< base amp for chord, shift to use whole range of amp. (12bit->5bit)
 #define STM32SYNTH_CHORD_DISTORTION_SHIFT (STM32SYNTH_AMP_MAX_BIT - STM32SYNTH_CHORD_BASE_AMP_SHIFT - 7) //!< distortion shift, 7bit for distortion curve (127->7bit)
+#define STM32SYNTH_CHORD_RAMP_SAMPLES (STM32SYNTH_SAMPLE_FREQ / 250U)                                    //!< number of samples for chord gain ramp
+#define STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES (STM32SYNTH_SAMPLE_FREQ / 1000U)                              //!< number of samples for chord gain transition
+#define STM32SYNTH_ADSR_RELEASE_END (0.1353352832f)                                                      //!< exp(-2), the endpoint of the release curve
+#define STM32SYNTH_ADSR_RELEASE_SCALE (1.1565176427f)                                                    //!< 1 / (1 - exp(-2))
+
+#if (STM32SYNTH_CHORD_RAMP_SAMPLES < 2) || (STM32SYNTH_CHORD_RAMP_SAMPLES > STM32SYNTH_HALF_NUM_SAMPLING)
+#error "Chord gain ramp must fit within one audio block"
+#endif
+#if (STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES < 2) || (STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES > STM32SYNTH_HALF_NUM_SAMPLING)
+#error "Chord gain transition must fit within one audio block"
+#endif
 
 #define STM32SYNTH_CHORD_DRUM_TYPE_SIN (0b00000001)   //!< if this bit is 1, add sine wave to drum chord
 #define STM32SYNTH_CHORD_DRUM_TYPE_SQU (0b00000010)   //!< if this bit is 1, add square wave to drum chord
@@ -36,6 +47,8 @@ stm32synth_res_t stm32synth_chord_updateChord(stm32synth_config_t *_config, stm3
 #endif
 stm32synth_res_t stm32synth_chord_adsrCurve(stm32synth_config_t *_config, stm32synth_chord_t *_configChord, float32_t *_amp);
 stm32synth_res_t stm32synth_chord_envelope(stm32synth_config_envelopec_t *_envelopec, uint32_t *_envelopeCount, int16_t *_outval);
+static void stm32synth_chord_fadeIn(q15_t *_buffer);
+static void stm32synth_chord_smoothGain(const q15_t *_input, q15_t *_output, q15_t _previousFract, int8_t _previousShift);
 
 stm32synth_res_t stm32synth_chord_renderwave(stm32synth_config_t *_config, stm32synth_chord_t *_configChord, q15_t *_chordBuff, uint16_t _nn, stm32synth_waveformnum_t _wnum, uint8_t _waveformType);
 stm32synth_res_t stm32synth_chord_addnoise(stm32synth_config_t *_config, float32_t _amp, q15_t *_chordBuff);
@@ -157,9 +170,12 @@ stm32synth_res_t stm32synth_component_noteonChord(stm32synth_config_t *_config, 
             chords[cc].noteNum[0] = _inpurChord->noteNum[0];
             chords[cc].noteNum[1] = 0;
             chords[cc].velocity = _inpurChord->velocity;
+            chords[cc].previousScaleFract[0] = chords[cc].previousScaleFract[1] = 0;
+            chords[cc].previousScaleShift[0] = chords[cc].previousScaleShift[1] = 0;
 
             chords[cc].adsr.state = STM32SYNTH_ADSRSTATE_ATTACK;
             chords[cc].adsr.count = 0;
+            chords[cc].adsr.level = 0.0f;
             chords[cc].rad[STM32SYNTH_WAVEFORM_0] = 0;
             chords[cc].rad[STM32SYNTH_WAVEFORM_1] = 0;
             chords[cc].envelope.volume = 0;
@@ -262,8 +278,12 @@ stm32synth_res_t stm32synth_component_noteoffAll()
 
     for (uint8_t cc = 0; cc < STM32SYNTH_MAX_CHORD; cc++)
     {
-        chords[cc].adsr.state = STM32SYNTH_ADSRSTATE_RELEASE;
-        chords[cc].adsr.count = 0;
+        if ((chords[cc].adsr.state > STM32SYNTH_ADSRSTATE_WAIT) &&
+            (chords[cc].adsr.state < STM32SYNTH_ADSRSTATE_RELEASE))
+        {
+            chords[cc].adsr.state = STM32SYNTH_ADSRSTATE_RELEASE;
+            chords[cc].adsr.count = 0;
+        }
     }
 
     return res;
@@ -505,6 +525,37 @@ stm32synth_res_t stm32synth_component_initCORDIC(CORDIC_HandleTypeDef *_cordicHW
 }
 #endif /* STM32SYNTH_SIN_CORDIC */
 
+/**
+ * @brief Apply a fade-in effect to the given audio buffer.
+ *
+ * @param _buffer Pointer to the audio buffer to apply the fade-in effect to.
+ */
+static void stm32synth_chord_fadeIn(q15_t *_buffer)
+{
+    for (uint32_t i = 0; i < STM32SYNTH_CHORD_RAMP_SAMPLES; i++)
+    {
+        _buffer[i] = (q15_t)((int32_t)_buffer[i] * (int32_t)i / (int32_t)(STM32SYNTH_CHORD_RAMP_SAMPLES - 1U));
+    }
+}
+
+/**
+ * @brief Smoothly apply gain transition to the output buffer based on the previous gain fraction and shift.
+ *
+ * @param _input Pointer to the input audio buffer.
+ * @param _output Pointer to the output audio buffer.
+ * @param _previousFract Previous gain fraction.
+ * @param _previousShift Previous gain shift.
+ */
+static void stm32synth_chord_smoothGain(const q15_t *_input, q15_t *_output, q15_t _previousFract, int8_t _previousShift)
+{
+    q15_t previous[STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES];
+    arm_scale_q15(_input, _previousFract, _previousShift, previous, STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES);
+    for (uint32_t i = 0; i < STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES; i++)
+    {
+        _output[i] = (q15_t)(previous[i] + ((int32_t)_output[i] - previous[i]) * (int32_t)i / (int32_t)(STM32SYNTH_CHORD_GAIN_RAMP_SAMPLES - 1U));
+    }
+}
+
 //--------------------------------------------------------------------------------------------------------
 #ifdef STM32SYNTH_I2S
 /**
@@ -536,6 +587,7 @@ stm32synth_res_t stm32synth_chord_updateChord(stm32synth_config_t *_config, stm3
     int8_t shift;
     q15_t scaleFract;
     int16_t distortion16;
+    uint8_t fadeIn = (_configChord->channel != STM32SYNTH_MIDINN_DRUMCH) && (_configChord->adsr.state == STM32SYNTH_ADSRSTATE_ATTACK) && (_configChord->adsr.count == 0);
 
     // adsr
     float32_t adsr_amp = 0;
@@ -742,22 +794,32 @@ stm32synth_res_t stm32synth_chord_updateChord(stm32synth_config_t *_config, stm3
 
     // Add to master array
 #ifdef STM32SYNTH_I2S
-    q15_t *chordBuffTemp = tempScratch;
-
-    // Amp and Pan
-    stm32synth_component_f32toq15fract(amp * _config->pan[_configChord->channel].l_level, &scaleFract, &shift);
-    arm_scale_q15(chordBuff, scaleFract, shift, chordBuffTemp, STM32SYNTH_HALF_NUM_SAMPLING);
-    arm_add_q15(_pbuffL, chordBuffTemp, _pbuffL, STM32SYNTH_HALF_NUM_SAMPLING);
-
-    stm32synth_component_f32toq15fract(amp * _config->pan[_configChord->channel].r_level, &scaleFract, &shift);
-    arm_scale_q15(chordBuff, scaleFract, shift, chordBuffTemp, STM32SYNTH_HALF_NUM_SAMPLING);
-    arm_add_q15(_pbuffR, chordBuffTemp, _pbuffR, STM32SYNTH_HALF_NUM_SAMPLING);
+    q15_t *output[] = {_pbuffL, _pbuffR};
+    float32_t gain[] = {amp * _config->pan[_configChord->channel].l_level,
+                        amp * _config->pan[_configChord->channel].r_level};
 #else
-// Amp
-stm32synth_component_f32toq15fract(amp, &scaleFract, &shift);
-arm_scale_q15(chordBuff, scaleFract, shift, chordBuff, STM32SYNTH_HALF_NUM_SAMPLING);
-arm_add_q15(chordBuff, _pbuff, _pbuff, STM32SYNTH_HALF_NUM_SAMPLING);
+q15_t *output[] = {_pbuff};
+float32_t gain[] = {amp};
 #endif /* STM32SYNTH_I2S */
+    q15_t *chordBuffTemp = tempScratch;
+    uint8_t smoothGain = (_configChord->channel != STM32SYNTH_MIDINN_DRUMCH) &&
+                         (_configChord->adsr.state != STM32SYNTH_ADSRSTATE_WAIT) && !fadeIn;
+    for (uint8_t channel = 0; channel < (sizeof(output) / sizeof(output[0])); channel++)
+    {
+        stm32synth_component_f32toq15fract(gain[channel], &scaleFract, &shift);
+        arm_scale_q15(chordBuff, scaleFract, shift, chordBuffTemp, STM32SYNTH_HALF_NUM_SAMPLING);
+        if (fadeIn)
+        {
+            stm32synth_chord_fadeIn(chordBuffTemp);
+        }
+        else if (smoothGain && ((scaleFract != _configChord->previousScaleFract[channel]) || (shift != _configChord->previousScaleShift[channel])))
+        {
+            stm32synth_chord_smoothGain(chordBuff, chordBuffTemp, _configChord->previousScaleFract[channel], _configChord->previousScaleShift[channel]);
+        }
+        _configChord->previousScaleFract[channel] = scaleFract;
+        _configChord->previousScaleShift[channel] = shift;
+        arm_add_q15(output[channel], chordBuffTemp, output[channel], STM32SYNTH_HALF_NUM_SAMPLING);
+    }
 
     return res;
 }
@@ -789,13 +851,13 @@ stm32synth_res_t stm32synth_chord_adsrCurve(stm32synth_config_t *_config, stm32s
     case STM32SYNTH_ADSRSTATE_SUSTAIN:
     {
         *_amp = 1.0f;
-        if ((_config->phonic[_configChord->channel] == STM32SYNTH_PHONIC_POLY_SUSTON) || (_config->phonic[_configChord->channel] == STM32SYNTH_PHONIC_MONO_SUSTON))
+        _configChord->adsr.level = *_amp;
+        if ((_config->phonic[_configChord->channel] != STM32SYNTH_PHONIC_POLY_SUSTON) && (_config->phonic[_configChord->channel] != STM32SYNTH_PHONIC_MONO_SUSTON))
         {
-            return res;
+            _configChord->adsr.state = STM32SYNTH_ADSRSTATE_RELEASE;
+            _configChord->adsr.count = 0;
         }
-        adsr_time_count = -100;
-        adsr_time = adsr_time_count;
-        break;
+        return res;
     }
     case STM32SYNTH_ADSRSTATE_RELEASE:
         adsr_time_count = _config->adsr[_configChord->channel].release_ms;
@@ -830,7 +892,12 @@ stm32synth_res_t stm32synth_chord_adsrCurve(stm32synth_config_t *_config, stm32s
     else
     {
         //*_amp = stm32synth_fast_exp10f(-2.0f * (float32_t)_configChord->adsr.count / adsr_time);
-        *_amp = stm32synth_chord_exp_neg2_ratio((uint32_t)_configChord->adsr.count, (uint32_t)adsr_time_count);
+        uint32_t count = (uint32_t)_configChord->adsr.count;
+        if (_configChord->adsr.state == STM32SYNTH_ADSRSTATE_RELEASE)
+        {
+            count -= (1000 * STM32SYNTH_HALF_NUM_SAMPLING) / STM32SYNTH_SAMPLE_FREQ;
+        }
+        *_amp = stm32synth_chord_exp_neg2_ratio(count, (uint32_t)adsr_time_count);
     }
 
     switch (_configChord->adsr.state)
@@ -845,7 +912,8 @@ stm32synth_res_t stm32synth_chord_adsrCurve(stm32synth_config_t *_config, stm32s
         *_amp = 1.0f;
         break;
     case STM32SYNTH_ADSRSTATE_RELEASE:
-        //*_amp = *_amp;
+        // Normalize exp(-2*x) to reach zero at the end of release.
+        *_amp = _configChord->adsr.level * ((*_amp - STM32SYNTH_ADSR_RELEASE_END) * STM32SYNTH_ADSR_RELEASE_SCALE);
         break;
     case STM32SYNTH_ADSRSTATE_DONE:
     default:
@@ -855,6 +923,10 @@ stm32synth_res_t stm32synth_chord_adsrCurve(stm32synth_config_t *_config, stm32s
         break;
     }
 
+    if (_configChord->adsr.state < STM32SYNTH_ADSRSTATE_RELEASE)
+    {
+        _configChord->adsr.level = *_amp;
+    }
     return res;
 }
 

@@ -44,6 +44,8 @@ typedef struct
     q15_t rad[STM32SYNTH_WAVEFORM_NUM_PERCHORD];
 
     float32_t velocity;
+    q15_t previousScaleFract[2];
+    int8_t previousScaleShift[2];
     uint16_t noteNum[STM32SYNTH_NOW_PREV_CNT];
     uint8_t channel;
 
@@ -51,6 +53,7 @@ typedef struct
     {
         int32_t count;
         stm32synth_chord_adsrstate_t state;
+        float32_t level;
     } adsr;
 
     struct Envelope
